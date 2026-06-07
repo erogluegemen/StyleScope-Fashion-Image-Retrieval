@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data & model outputs (too large for git)
+fashion-week-data/
+preprocessed/
+data/gallery_embeddings.pkl
+data/gallery.faiss
+data/query_results.pkl
+*.zip
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

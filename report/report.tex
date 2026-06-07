@@ -1,0 +1,145 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[top=0.85in,bottom=0.85in,left=0.9in,right=0.9in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{parskip}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{microtype}
+
+\graphicspath{{../figures/}}   % figures/ is one level up from report/
+
+\setlist{noitemsep, topsep=2pt}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\titlespacing*{\subsection}{0pt}{6pt}{2pt}
+\titlespacing*{\paragraph}{0pt}{4pt}{6pt}
+\setlength{\parskip}{4pt}
+\captionsetup{font=small, skip=4pt}
+
+\title{%
+  \vspace{-1.5em}
+  \textbf{Assignment 3: Fashion Image Retrieval}\\[3pt]
+  \large Visual Feature Spaces, Image Representations, Similarity
+}
+\author{CMP.5550: Computer Vision --- Spring 26' \quad|\quad Instructor: Dr. Furkan K{\i}nl{\i}}
+\date{}
+
+\begin{document}
+
+\maketitle
+\vspace{-14pt}
+\noindent\rule{\linewidth}{0.4pt}
+\vspace{2pt}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Methodology}
+
+\subsection{Background Suppression}
+
+Runway photographs are noisy. Beyond the garment, you get bokeh floors, seated crowd rows, stage rigs, and reflections. If those go into the embedding, retrieval ends up matching shooting conditions instead of style.
+
+Every image in the gallery (1,943) and query set (200) was processed with \textbf{rembg}, which uses \textbf{U\textsuperscript{2}-Net} --- a nested encoder-decoder with residual U-blocks at multiple scales --- to generate a foreground mask. That mask composites the garment onto a white background (RGB 255, 255, 255), saved as a PNG to a \texttt{preprocessed/} cache. Figure~\ref{fig:bg} shows four random before/after pairs. Masking works well on the hard cases too: sheer fabrics, lace trim, and fur edges come through without visible artifacts.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.50\linewidth]{viz_bg_removal.png}
+  \caption{Four random before/after pairs. Left: original photograph. Right: garment on white background (rembg / U\textsuperscript{2}-Net).}
+  \label{fig:bg}
+\end{figure}
+
+\subsection{Feature Extraction --- DINOv2}
+
+Feature extraction uses \textbf{DINOv2} (\texttt{dinov2\_vits14}, ViT-S/14), a self-supervised Vision Transformer trained on 142\,M images via DINO and iBOT distillation. Training without labels forces the model to encode texture, silhouette, and layout through patch-to-patch attention alone. That is actually what you want for fashion retrieval, since style has no clean label definition to supervise against.
+
+Each image is resized to 224\,px, normalized to ImageNet statistics, and passed through the frozen model. The \textbf{[CLS] token} --- the first position of \texttt{last\_hidden\_state}, shape $1 \times 384$ --- is taken as the global descriptor. It aggregates all 256 patch tokens through self-attention into a single vector per image. All vectors are \textbf{L\textsubscript{2}-normalized} ($\hat{v} = v/\|v\|_2$), placing them on the unit hypersphere so that inner product equals cosine similarity. All 1,943 gallery norms verify at exactly 1.0000. Extraction ran in batches of 64 on GPU in roughly 5 minutes.
+
+\subsection{Vector Indexing and Querying}
+
+Gallery embeddings ($1943 \times 384$, \texttt{float32}) go into a \textbf{FAISS} \texttt{IndexFlatIP} index. At this gallery size, exact search is fast enough that approximate methods (IVF, HNSW) are not needed. The index is saved to \texttt{gallery.faiss}; all 200 query results are cached to \texttt{query\_results.pkl}.
+
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Metric & Mean & Min & Max \\
+\midrule
+Top-1 cosine similarity & 0.767 & 0.468 & 0.892 \\
+Top-5 cosine similarity & 0.718 & 0.343 & 0.851 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Style-Space Discovery}
+
+All 1,943 gallery embeddings were projected to 2D using \textbf{t-SNE} (perplexity = 40, 1000 iterations). \textbf{KMeans} ($k=10$) was run on the original 384-dimensional vectors to assign the cluster colours in Figure~\ref{fig:tsne}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.87\linewidth]{viz_tsne.png}
+  \caption{t-SNE of 1,943 DINOv2 gallery embeddings (perplexity = 40). Colour = KMeans cluster ($k=10$). Three broad style regions are annotated.}
+  \label{fig:tsne}
+\end{figure}
+
+Three regions are clearly separated:
+
+\begin{itemize}
+  \item \textbf{Formal / Evening Wear} (left-centre): Gowns, blazer suits, and embellished dresses pack tightly together. DINOv2 groups formal silhouettes by geometry rather than colour, which is consistent with how heavily runway content dominates the gallery.
+
+  \item \textbf{Casual / Streetwear} (right): T-shirts, denim, and layered casual looks spread across a wider area. The spread is real --- casual style actually varies a lot, so embeddings cover a larger portion of the hypersphere.
+
+  \item \textbf{Outerwear / Coats} (lower-right): Overcoats and trench coats cluster tightly. The elongated silhouette and structured shoulders are distinctive enough that the model groups them consistently across fabrics and colours.
+\end{itemize}
+
+Finer structure is also visible: a translucent-fabric sub-cluster sits adjacent to the Formal region, and a small island of avant-garde sculptural pieces sits near the periphery, isolated from everything else.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Visual Success Gallery}
+
+Five queries and their top-5 retrieved matches are shown in Figure~\ref{fig:gallery}. Queries were chosen to span different garment types.
+
+\begin{enumerate}
+  \item \textit{Tweed / Plaid Suiting (0.714--0.888).} All five matches have the same coarse woven texture, boxy cut, and black-white palette. Repeating textile micro-patterns seem to be a particularly strong signal for DINOv2.
+
+  \item \textit{Black Ruffled Gown (0.813--0.775).} The model retrieves other voluminous black formal wear with feather or ruffle detail, largely ignoring colour shifts within the dark tonal range.
+
+  \item \textit{Dark Tailored Coat (0.835--0.798).} All matches are dark, narrow-cut coats or pantsuits. Tailored outerwear has consistent geometry, which keeps the scores high and the matches tight.
+
+  \item \textit{Colourful Statement Jacket (0.772--0.682).} The most varied row --- purple satin, black fur, blue sequin. A query with no single dominant feature is harder to anchor, and the lower scores reflect that. The matches are not wrong, just less specific.
+
+  \item \textit{Charcoal Long Coat (0.800--0.767).} Nearly identical silhouettes across different shades of dark neutral. The model deprioritises lightness differences and focuses on the coat silhouette.
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{viz_retrieval_gallery.png}
+  \caption{Retrieval gallery. Each row: query image (left) and top-5 gallery matches with cosine similarity scores.}
+  \label{fig:gallery}
+\end{figure}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Failure Mode Analysis}
+
+The three lowest-scoring queries are shown in Figure~\ref{fig:failure}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{viz_failure_analysis.png}
+  \caption{Three lowest-scoring queries (top-1 cosine similarity in red) and their top-5 retrieved matches.}
+  \label{fig:failure}
+\end{figure}
+
+\textbf{Case 1 --- Avant-Garde Sculptural Dress (top-1: 0.468).} The query is an ivory balloon-volume piece, the most extreme silhouette in the test set. Nothing in the gallery comes close to it, so the embedding lands in a sparse region of the hypersphere and the returned matches are conventional outerwear with only the broadest shape in common. This is the Semantic Gap directly: the model produces a representation for which the gallery has no real counterpart.
+
+\textbf{Case 2 --- Seated Casual Figure (top-1: 0.573).} The subject is photographed seated, and almost nothing in the gallery is. The [CLS] token encodes the full image geometry, not the garment alone, so the seated pose dominates and the search returns outfits with a similar spatial layout rather than a similar style. The garment and the body position are entangled in the representation with no way to separate them.
+
+\textbf{Case 3 --- Seated Youth Editorial (top-1: 0.594).} The same problem as Case 2. Returned results share tonal range but not actual style. Both failures trace to the same root: a single global token cannot distinguish ``what the garment looks like'' from ``what the scene looks like.''
+
+\paragraph{Reflection.} Running a body parser such as DensePose before embedding --- and using its output to mask out the skeleton --- would let the model focus on fabric and silhouette rather than pose. Alternatively, averaging the spatial patch tokens alongside the CLS token could reduce pose sensitivity by distributing the representation across local image regions instead of collapsing it into one global summary.
+
+\end{document}
